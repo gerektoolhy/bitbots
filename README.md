@@ -24,3 +24,7 @@ Some CDNs sign the query string. If the image fails to load, the panel says so â
 ## OpenWhen
 
 The streak app is in `OpenWhen/`. Environment variables and the Render setup are documented in `OpenWhen/README.md`.
+
+## Helios
+
+The SolisCloud history downloader is in `helios/`. See `helios/README.md`.

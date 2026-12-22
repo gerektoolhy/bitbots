@@ -1,0 +1,5 @@
+/data/
+/helios
+*.partial
+*.curl
+.helios-session
