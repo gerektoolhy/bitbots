@@ -11,7 +11,11 @@ import (
 	"time"
 )
 
-var dayFile = regexp.MustCompile(`^station_data\.(\d{4}-\d{2}-\d{2})\.json$`)
+var (
+	dayFile   = regexp.MustCompile(`^station_data\.(\d{4}-\d{2}-\d{2})\.json$`)
+	monthFile = regexp.MustCompile(`^station_month\.(\d{4}-\d{2})\.json$`)
+	yearFile  = regexp.MustCompile(`^station_year\.(\d{4})\.json$`)
+)
 
 type Store struct {
 	Root string
@@ -57,6 +61,28 @@ type Day struct {
 	HasSeries bool       `json:"hasSeries"`
 	Summary   DaySummary `json:"summary"`
 	Points    []Point    `json:"points"`
+}
+
+type EnergyPoint struct {
+	Label      string  `json:"label"`
+	YieldKWh   float64 `json:"yieldKWh"`
+	ConsumeKWh float64 `json:"consumeKWh"`
+	ImportKWh  float64 `json:"importKWh"`
+	ExportKWh  float64 `json:"exportKWh"`
+}
+
+type RangeView struct {
+	Kind      string        `json:"kind"`
+	Period    string        `json:"period"`
+	HasSeries bool          `json:"hasSeries"`
+	Summary   DaySummary    `json:"summary"`
+	Points    []EnergyPoint `json:"points"`
+}
+
+type Periods struct {
+	Days   []string `json:"days"`
+	Months []string `json:"months"`
+	Years  []string `json:"years"`
 }
 
 type envelope struct {
@@ -291,6 +317,199 @@ func energyKWh(stamps, values []float64, keep func(float64) bool) float64 {
 		wattHours += abs(value) * hours
 	}
 	return round2(wattHours / 1000)
+}
+
+func (s Store) Periods(id string) (Periods, error) {
+	days, err := s.Days(id)
+	if err != nil {
+		return Periods{}, err
+	}
+	dir, err := s.plantDir(id)
+	if err != nil {
+		return Periods{}, err
+	}
+	months, err := listMatches(filepath.Join(dir, "day"), monthFile)
+	if err != nil {
+		return Periods{}, err
+	}
+	years, err := listMatches(filepath.Join(dir, "month"), yearFile)
+	if err != nil {
+		return Periods{}, err
+	}
+	if len(months) == 0 {
+		months = uniquePrefix(days, 7)
+	}
+	if len(years) == 0 {
+		years = uniquePrefix(days, 4)
+	}
+	return Periods{Days: days, Months: months, Years: years}, nil
+}
+
+func (s Store) MonthDays(id, month string) (RangeView, error) {
+	if _, err := time.Parse("2006-01", month); err != nil {
+		return RangeView{}, fmt.Errorf("invalid month")
+	}
+	dir, err := s.plantDir(id)
+	if err != nil {
+		return RangeView{}, err
+	}
+	rows, err := readChartRows(filepath.Join(dir, "day", "station_month."+month+".json"))
+	if err != nil && !os.IsNotExist(err) {
+		return RangeView{}, err
+	}
+	return rangeFromRows("day", month, rows), nil
+}
+
+func (s Store) YearMonths(id, year string) (RangeView, error) {
+	if _, err := time.Parse("2006", year); err != nil {
+		return RangeView{}, fmt.Errorf("invalid year")
+	}
+	dir, err := s.plantDir(id)
+	if err != nil {
+		return RangeView{}, err
+	}
+	rows, err := readChartRows(filepath.Join(dir, "month", "station_year."+year+".json"))
+	if err != nil && !os.IsNotExist(err) {
+		return RangeView{}, err
+	}
+	return rangeFromRows("month", year, rows), nil
+}
+
+func (s Store) YearTotals(id string) (RangeView, error) {
+	dir, err := s.plantDir(id)
+	if err != nil {
+		return RangeView{}, err
+	}
+	years, err := listMatches(filepath.Join(dir, "month"), yearFile)
+	if err != nil {
+		return RangeView{}, err
+	}
+	points := make([]EnergyPoint, 0, len(years))
+	for _, year := range years {
+		view, err := s.YearMonths(id, year)
+		if err != nil {
+			return RangeView{}, err
+		}
+		points = append(points, EnergyPoint{
+			Label:      year,
+			YieldKWh:   view.Summary.YieldKWh,
+			ConsumeKWh: view.Summary.ConsumeKWh,
+			ImportKWh:  view.Summary.ImportKWh,
+			ExportKWh:  view.Summary.ExportKWh,
+		})
+	}
+	return rangeFromPoints("year", "all", points), nil
+}
+
+func (s Store) Lifetime(id string) (RangeView, error) {
+	view, err := s.YearTotals(id)
+	if err != nil {
+		return RangeView{}, err
+	}
+	view.Kind = "lifetime"
+	view.Period = "lifetime"
+	return view, nil
+}
+
+func rangeFromRows(kind, period string, rows []map[string]any) RangeView {
+	points := make([]EnergyPoint, 0, len(rows))
+	for _, row := range rows {
+		points = append(points, energyPoint(row))
+	}
+	sort.Slice(points, func(i, j int) bool { return points[i].Label < points[j].Label })
+	return rangeFromPoints(kind, period, points)
+}
+
+func rangeFromPoints(kind, period string, points []EnergyPoint) RangeView {
+	summary := DaySummary{Date: period}
+	for _, point := range points {
+		summary.YieldKWh += point.YieldKWh
+		summary.ConsumeKWh += point.ConsumeKWh
+		summary.ImportKWh += point.ImportKWh
+		summary.ExportKWh += point.ExportKWh
+	}
+	summary.YieldKWh = round2(summary.YieldKWh)
+	summary.ConsumeKWh = round2(summary.ConsumeKWh)
+	summary.ImportKWh = round2(summary.ImportKWh)
+	summary.ExportKWh = round2(summary.ExportKWh)
+	summary.HasSeries = len(points) > 0
+	return RangeView{
+		Kind:      kind,
+		Period:    period,
+		HasSeries: len(points) > 0,
+		Summary:   summary,
+		Points:    points,
+	}
+}
+
+func energyPoint(row map[string]any) EnergyPoint {
+	consume := asFloat(row["consumeEnergy"])
+	if consume == 0 {
+		consume = asFloat(row["homeLoadEnergy"])
+	}
+	return EnergyPoint{
+		Label:      asString(row["dateStr"]),
+		YieldKWh:   round2(asFloat(row["energy"])),
+		ConsumeKWh: round2(consume),
+		ImportKWh:  round2(asFloat(row["gridPurchasedEnergy"])),
+		ExportKWh:  round2(asFloat(row["gridSellEnergy"])),
+	}
+}
+
+func readChartRows(path string) ([]map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, err
+	}
+	if len(env.Data) == 0 || string(env.Data) == "null" {
+		return nil, nil
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(env.Data, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func listMatches(dir string, pattern *regexp.Regexp) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	var values []string
+	for _, entry := range entries {
+		match := pattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		values = append(values, match[1])
+	}
+	sort.Strings(values)
+	return values, nil
+}
+
+func uniquePrefix(values []string, n int) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, value := range values {
+		if len(value) < n {
+			continue
+		}
+		prefix := value[:n]
+		if _, ok := seen[prefix]; ok {
+			continue
+		}
+		seen[prefix] = struct{}{}
+		out = append(out, prefix)
+	}
+	return out
 }
 
 func (s Store) plantDir(id string) (string, error) {

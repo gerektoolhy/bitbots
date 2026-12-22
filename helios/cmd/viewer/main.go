@@ -54,6 +54,46 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, day)
 	})
+	mux.HandleFunc("GET /api/plants/{id}/periods", func(w http.ResponseWriter, r *http.Request) {
+		periods, err := store.Periods(r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, periods)
+	})
+	mux.HandleFunc("GET /api/plants/{id}/months/{month}", func(w http.ResponseWriter, r *http.Request) {
+		view, err := store.MonthDays(r.PathValue("id"), r.PathValue("month"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+	mux.HandleFunc("GET /api/plants/{id}/years/{year}", func(w http.ResponseWriter, r *http.Request) {
+		view, err := store.YearMonths(r.PathValue("id"), r.PathValue("year"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+	mux.HandleFunc("GET /api/plants/{id}/years", func(w http.ResponseWriter, r *http.Request) {
+		view, err := store.YearTotals(r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+	mux.HandleFunc("GET /api/plants/{id}/lifetime", func(w http.ResponseWriter, r *http.Request) {
+		view, err := store.Lifetime(r.PathValue("id"))
+		if err != nil {
+			writeError(w, http.StatusNotFound, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
 
 	if info, err := os.Stat(*webDir); err == nil && info.IsDir() {
 		mux.Handle("/", spaHandler(*webDir))
