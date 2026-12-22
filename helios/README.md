@@ -26,6 +26,8 @@ data/
 
 If the process stops, run it again with a fresh curl. Complete day files that already contain chart points are skipped. Empty, truncated, and leftover `.partial` files are downloaded again. Today is always refreshed.
 
+If SolisCloud answers `B0751` (`We are querying your historical data...`), Helios waits and retries that day. Other workers pause during that wait so the archive can catch up.
+
 Optional flags:
 
 ```bash

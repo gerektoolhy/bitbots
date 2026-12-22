@@ -18,12 +18,14 @@ import (
 const defaultWorkers = 4
 
 type Options struct {
-	OutDir     string
-	StartDay   string
-	EndDay     string
-	Pause      time.Duration
-	MaxRetries int
-	Workers    int
+	OutDir         string
+	StartDay       string
+	EndDay         string
+	Pause          time.Duration
+	MaxRetries     int
+	MaxBusyRetries int
+	BusyWait       time.Duration
+	Workers        int
 }
 
 type Result struct {
@@ -43,6 +45,12 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	}
 	if opt.MaxRetries == 0 {
 		opt.MaxRetries = 3
+	}
+	if opt.MaxBusyRetries == 0 {
+		opt.MaxBusyRetries = 12
+	}
+	if opt.BusyWait == 0 {
+		opt.BusyWait = 5 * time.Second
 	}
 	if opt.Workers <= 0 {
 		opt.Workers = defaultWorkers
@@ -146,6 +154,7 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
+	limiter := &busyLimiter{}
 
 	workers := opt.Workers
 	if workers > len(days) {
@@ -160,7 +169,7 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 				if ctx.Err() != nil {
 					continue
 				}
-				if err := downloadOneDay(client, chartURL, body, plantDir, day, opt, result, &mu); err != nil {
+				if err := downloadOneDay(client, chartURL, body, plantDir, day, opt, result, &mu, limiter); err != nil {
 					if isAuthError(err) || isWriteError(err) {
 						mu.Lock()
 						if firstErr == nil {
@@ -188,11 +197,14 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 	return firstErr
 }
 
-func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, plantDir, day string, opt Options, result *Result, mu *sync.Mutex) error {
+func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, plantDir, day string, opt Options, result *Result, mu *sync.Mutex, limiter *busyLimiter) error {
 	path := DayFile(plantDir, day)
 	var lastErr error
 	var dayEnv *solis.Envelope
-	for attempt := 1; attempt <= opt.MaxRetries; attempt++ {
+	normalAttempt := 0
+	busyAttempt := 0
+	for {
+		limiter.wait()
 		dayEnv, lastErr = client.StationDay(chartURL, body, day)
 		if lastErr == nil {
 			lastErr = dayEnv.Err()
@@ -200,10 +212,29 @@ func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, 
 		if lastErr == nil {
 			break
 		}
+		if isBusyError(lastErr) {
+			busyAttempt++
+			if busyAttempt > opt.MaxBusyRetries {
+				break
+			}
+			wait := opt.BusyWait * time.Duration(busyAttempt)
+			if wait > 20*time.Second && opt.BusyWait >= time.Second {
+				wait = 20 * time.Second
+			}
+			limiter.delay(wait)
+			mu.Lock()
+			fmt.Printf("wait  %s: SolisCloud is loading historical data, retrying in %s (%d/%d)\n", day, wait, busyAttempt, opt.MaxBusyRetries)
+			mu.Unlock()
+			continue
+		}
+		normalAttempt++
+		if normalAttempt >= opt.MaxRetries {
+			break
+		}
 		mu.Lock()
-		fmt.Printf("retry %s (%d/%d): %v\n", day, attempt, opt.MaxRetries, lastErr)
+		fmt.Printf("retry %s (%d/%d): %v\n", day, normalAttempt, opt.MaxRetries, lastErr)
 		mu.Unlock()
-		time.Sleep(time.Duration(attempt) * time.Second)
+		time.Sleep(time.Duration(normalAttempt) * time.Second)
 	}
 	if lastErr != nil {
 		mu.Lock()
@@ -295,4 +326,38 @@ func isAuthError(err error) bool {
 	}
 	s := strings.ToLower(err.Error())
 	return strings.Contains(s, "session rejected") || strings.Contains(s, "login") || strings.Contains(s, "unauthorized")
+}
+
+func isBusyError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "b0751") || strings.Contains(s, "historical data")
+}
+
+type busyLimiter struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func (l *busyLimiter) wait() {
+	for {
+		l.mu.Lock()
+		d := time.Until(l.until)
+		l.mu.Unlock()
+		if d <= 0 {
+			return
+		}
+		time.Sleep(d)
+	}
+}
+
+func (l *busyLimiter) delay(d time.Duration) {
+	l.mu.Lock()
+	until := time.Now().Add(d)
+	if until.After(l.until) {
+		l.until = until
+	}
+	l.mu.Unlock()
 }
