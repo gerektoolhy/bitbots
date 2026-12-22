@@ -2,7 +2,7 @@
 
 Download SolisCloud plant history to local JSON files before the cloud data is deleted.
 
-The first version saves the plant day chart (`/api/chart/station/day/v2`). By default it downloads 4 days at once.
+The first version saves the plant day chart (`/api/chart/station/day/v2`). By default it downloads one day at a time.
 
 ## Run
 
@@ -14,7 +14,7 @@ go run ./cmd/helios
 1. In SolisCloud, open the plant day chart and copy that request as cURL.
 2. Paste the command into Helios and finish with an empty line.
 3. Helios extracts the cookie, re-signs the request, and checks that the session still works.
-4. It then walks backward from today, 4 days at a time, and writes:
+4. It then walks backward from today and writes:
 
 ```text
 data/
@@ -26,14 +26,14 @@ data/
 
 If the process stops, run it again with a fresh curl. Complete day files that already contain chart points are skipped. Empty, truncated, and leftover `.partial` files are downloaded again. Today is always refreshed.
 
-If SolisCloud answers `B0751` (`We are querying your historical data...`), Helios waits and retries that day. Other workers pause during that wait so the archive can catch up.
+If SolisCloud answers `B0751` (`We are querying your historical data...`), Helios waits and retries that day.
 
 Optional flags:
 
 ```bash
 go run ./cmd/helios -out data -start 2024-03-30 -end 2026-12-22
 go run ./cmd/helios -curl-file ./request.curl
-go run ./cmd/helios -workers 4
+go run ./cmd/helios -workers 1
 ```
 
 Do not commit curl files or cookies.

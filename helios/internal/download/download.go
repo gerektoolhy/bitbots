@@ -15,7 +15,7 @@ import (
 	"helios/internal/solis"
 )
 
-const defaultWorkers = 4
+const defaultWorkers = 1
 
 type Options struct {
 	OutDir         string
