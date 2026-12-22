@@ -172,6 +172,74 @@ func TestBusyHistoricalResponseIsRetried(t *testing.T) {
 	}
 }
 
+func TestSuccessfulEmptyPastMinuteIsSkipped(t *testing.T) {
+	var dayCalls atomic.Int32
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/station/detail", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"success": true,
+			"code":    "0",
+			"msg":     "success",
+			"data": map[string]any{
+				"stationName":        "Test Plant",
+				"timeZone":           2,
+				"money":              "EUR",
+				"fisGenerateTimeStr": "20/11/2026",
+			},
+		})
+	})
+	mux.HandleFunc("/api/chart/station/day/v2", func(w http.ResponseWriter, r *http.Request) {
+		dayCalls.Add(1)
+		writeJSON(w, map[string]any{
+			"success": true,
+			"code":    "0",
+			"msg":     "success",
+			"data": map[string]any{
+				"time":  []int64{1},
+				"power": []float64{10},
+			},
+		})
+	})
+	handlePeriodCharts(mux)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	req, err := curlcmd.Parse(fmt.Sprintf(`curl --url '%s/api/chart/station/day/v2' \
+  -b 'token=token_example' \
+  --data-raw '{"id":"plant-1","money":"EUR","timeZone":2,"time":"2026-12-22","version":1,"localTime":1,"localTimeZone":2,"language":"2"}'`, srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := t.TempDir()
+	plant := filepath.Join(out, "Test Plant", "minute")
+	if err := os.MkdirAll(plant, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(plant, "station_data.2026-11-15.json")
+	if err := os.WriteFile(empty, []byte(`{"success":true,"code":"0","msg":"success","data":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := Run(req, Options{
+		OutDir:   out,
+		StartDay: "2026-11-15",
+		EndDay:   "2026-11-15",
+		Workers:  1,
+		Pause:    time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Skipped < 1 {
+		t.Fatalf("skipped = %d", result.Skipped)
+	}
+	if dayCalls.Load() != 1 {
+		t.Fatalf("past empty minute should not be requested again, day calls = %d", dayCalls.Load())
+	}
+}
+
 func TestMonthCurlDownloadsMinuteDayAndMonthFolders(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/station/detail", func(w http.ResponseWriter, r *http.Request) {

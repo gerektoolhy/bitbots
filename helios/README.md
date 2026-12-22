@@ -35,7 +35,7 @@ data/
       station_year.2026.json
 ```
 
-If the process stops, run it again with a fresh curl. Complete minute files that already contain chart points are skipped. Complete day and month files are skipped except for the current month and year. Empty, truncated, and leftover `.partial` files are downloaded again. Today is always refreshed.
+If the process stops, run it again with a fresh curl. Successful minute files for past days are skipped, including days where SolisCloud returned an empty chart. Complete day and month files are skipped except for the current month and year. Truncated and leftover `.partial` files are downloaded again. Today is always refreshed.
 
 Older downloads that stored minute files directly in the plant folder are moved into `minute/` on the next run.
 
