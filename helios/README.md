@@ -37,3 +37,24 @@ go run ./cmd/helios -workers 1
 ```
 
 Do not commit curl files or cookies.
+
+## Local viewer
+
+The viewer is a local React app with a Go API. It reads the downloaded `data/` folder and does not need SolisCloud.
+
+```bash
+cd helios/web
+npm install
+npm run build
+cd ..
+go run ./cmd/viewer -data ./data
+```
+
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The day chart shows PV, consumption, and grid power. Grid below zero is import.
+
+For frontend work:
+
+```bash
+go run ./cmd/viewer -data ./data
+cd web && npm run dev
+```

@@ -1,0 +1,199 @@
+:root {
+  color: #1f2933;
+  background: #f4f6f8;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.page {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px 20px 48px;
+}
+
+.topbar,
+.hero,
+.toolbar,
+.metrics,
+.legend,
+.date-nav {
+  display: flex;
+  align-items: center;
+}
+
+.topbar,
+.hero,
+.toolbar {
+  justify-content: space-between;
+}
+
+.brand {
+  font-size: 22px;
+  font-weight: 700;
+  color: #f59e0b;
+}
+
+.subtitle,
+.hero p,
+.metric span,
+.hero-stats span,
+.hint,
+.axis-label {
+  color: #6b7280;
+}
+
+.card {
+  background: white;
+  border-radius: 16px;
+  padding: 20px;
+  margin-top: 16px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+}
+
+.hero h1,
+.toolbar h2 {
+  margin: 0 0 8px;
+}
+
+.hero p {
+  margin: 4px 0;
+}
+
+.hero-stats,
+.metrics {
+  gap: 12px;
+}
+
+.hero-stats div,
+.metric {
+  background: #f8fafc;
+  border-radius: 12px;
+  padding: 12px 16px;
+  min-width: 140px;
+}
+
+.hero-stats strong,
+.metric strong {
+  display: block;
+  font-size: 22px;
+}
+
+.date-nav {
+  gap: 8px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button {
+  width: 36px;
+  height: 36px;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: white;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+input[type="date"],
+select {
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.metrics {
+  margin: 18px 0;
+  flex-wrap: wrap;
+}
+
+.legend {
+  gap: 16px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.legend label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.chart-wrap {
+  position: relative;
+}
+
+.chart {
+  width: 100%;
+  height: auto;
+  min-height: 240px;
+  background: linear-gradient(#fff, #fbfdff);
+}
+
+.grid-line {
+  stroke: #eef2f7;
+}
+
+.hover-line {
+  stroke: #cbd5e1;
+  stroke-dasharray: 4 4;
+}
+
+.axis-label {
+  font-size: 11px;
+}
+
+.tooltip {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: rgba(17, 24, 39, 0.92);
+  color: white;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.empty,
+.error {
+  padding: 24px;
+  text-align: center;
+}
+
+.error {
+  margin-top: 16px;
+  background: #fef2f2;
+  color: #b91c1c;
+  border-radius: 12px;
+}
+
+@media (max-width: 720px) {
+  .hero,
+  .toolbar,
+  .topbar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+}
