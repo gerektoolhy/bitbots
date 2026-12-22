@@ -131,10 +131,9 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	var pending []string
 	for day := end; day >= start; day = previousDay(day) {
 		path := MinuteFile(plantDir, day)
-		refreshToday := day == today
-		// Keep complete days that already contain chart points. Retry empty
-		// files: SolisCloud sometimes returns a successful empty payload.
-		if !refreshToday && CompleteDayFile(path) && fileHasSeries(path) {
+		// Keep successful minute files for past days, including empty charts
+		// that SolisCloud already returned. Today is always refreshed.
+		if day != today && CompleteDayFile(path) {
 			result.Skipped++
 			fmt.Printf("skip  minute %s\n", day)
 			continue
@@ -415,11 +414,6 @@ func stringField(body map[string]any, key string) string {
 	default:
 		return fmt.Sprint(t)
 	}
-}
-
-func fileHasSeries(path string) bool {
-	env, ok := readEnvelope(path)
-	return ok && env.HasDaySeries()
 }
 
 func fileHasChartRows(path string) bool {
