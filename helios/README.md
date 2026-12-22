@@ -63,7 +63,7 @@ cd ..
 go run ./cmd/viewer -data ./data
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The day chart shows PV, consumption, and grid power. Grid below zero is import. When a day totals file is present, Daily Yield, Consumption, Grid Import, and Grid Export use the SolisCloud daily values.
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Switch between Minute, Day, Month, Year, and Lifetime. Minute shows the day power chart. Day, Month, Year, and Lifetime show stored energy totals. Grid below zero is import on the minute chart.
 
 For frontend work:
 

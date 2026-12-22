@@ -85,8 +85,25 @@ body {
   font-size: 22px;
 }
 
-.date-nav {
+.date-nav,
+.view-tabs,
+.period-bar {
+  display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.view-tabs {
+  flex-wrap: wrap;
+}
+
+.period-bar {
+  justify-content: space-between;
+  margin-top: 12px;
+}
+
+.period-caption {
+  color: #6b7280;
 }
 
 button,
@@ -96,12 +113,24 @@ select {
 }
 
 button {
-  width: 36px;
+  min-width: 36px;
   height: 36px;
   border: 1px solid #e5e7eb;
   border-radius: 10px;
   background: white;
   cursor: pointer;
+  padding: 0 10px;
+}
+
+.date-nav button {
+  width: 36px;
+  padding: 0;
+}
+
+.view-tabs button.active {
+  background: #111827;
+  color: white;
+  border-color: #111827;
 }
 
 button:disabled {
@@ -110,6 +139,7 @@ button:disabled {
 }
 
 input[type="date"],
+input[type="month"],
 select {
   border: 1px solid #e5e7eb;
   border-radius: 10px;
