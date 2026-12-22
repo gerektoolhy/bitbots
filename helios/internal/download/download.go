@@ -1,16 +1,21 @@
 package download
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"helios/internal/curlcmd"
 	"helios/internal/solis"
 )
+
+const defaultWorkers = 4
 
 type Options struct {
 	OutDir     string
@@ -18,6 +23,7 @@ type Options struct {
 	EndDay     string
 	Pause      time.Duration
 	MaxRetries int
+	Workers    int
 }
 
 type Result struct {
@@ -37,6 +43,9 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	}
 	if opt.MaxRetries == 0 {
 		opt.MaxRetries = 3
+	}
+	if opt.Workers <= 0 {
+		opt.Workers = defaultWorkers
 	}
 
 	client, body, err := solis.NewClient(req)
@@ -100,10 +109,10 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 
 	fmt.Printf("Plant: %s\n", station.Name)
 	fmt.Printf("Saving to: %s\n", plantDir)
-	fmt.Printf("Downloading %s back to %s\n", end, start)
+	fmt.Printf("Downloading %s back to %s with %d workers\n", end, start, opt.Workers)
 
 	result := &Result{PlantName: station.Name, PlantDir: plantDir}
-	emptyStreak := 0
+	var pending []string
 	for day := end; day >= start; day = previousDay(day) {
 		path := DayFile(plantDir, day)
 		refreshToday := day == today
@@ -111,52 +120,122 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 		// files: SolisCloud sometimes returns a successful empty payload.
 		if !refreshToday && CompleteDayFile(path) && fileHasSeries(path) {
 			result.Skipped++
-			emptyStreak = 0
 			fmt.Printf("skip  %s\n", day)
 			continue
 		}
+		pending = append(pending, day)
+	}
 
-		var lastErr error
-		var dayEnv *solis.Envelope
-		for attempt := 1; attempt <= opt.MaxRetries; attempt++ {
-			dayEnv, lastErr = client.StationDay(req.URL, body, day)
-			if lastErr == nil {
-				lastErr = dayEnv.Err()
-			}
-			if lastErr == nil {
-				break
-			}
-			fmt.Printf("retry %s (%d/%d): %v\n", day, attempt, opt.MaxRetries, lastErr)
-			time.Sleep(time.Duration(attempt) * time.Second)
-		}
-		if lastErr != nil {
-			result.Failed = append(result.Failed, day)
-			fmt.Printf("fail  %s: %v\n", day, lastErr)
-			if isAuthError(lastErr) {
-				return result, lastErr
-			}
-			continue
-		}
-		if err := WriteJSON(path, dayEnv.Raw); err != nil {
-			return result, err
-		}
-		result.Saved++
-		if dayEnv.HasDaySeries() {
-			emptyStreak = 0
-			fmt.Printf("saved %s\n", day)
-		} else {
-			emptyStreak++
-			fmt.Printf("empty %s\n", day)
-		}
+	if err := downloadDays(client, req.URL, body, plantDir, pending, opt, result); err != nil {
+		sort.Strings(result.Failed)
+		return result, err
+	}
+	sort.Strings(result.Failed)
+	return result, nil
+}
 
-		// If the plant start date was unknown, stop after a quiet stretch.
-		if opt.StartDay == "" && station.FirstGenerateDay == "" && emptyStreak >= 21 {
-			fmt.Println("No chart data for 21 consecutive days; stopping.")
+func downloadDays(client *solis.Client, chartURL string, body map[string]any, plantDir string, days []string, opt Options, result *Result) error {
+	if len(days) == 0 {
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+
+	workers := opt.Workers
+	if workers > len(days) {
+		workers = len(days)
+	}
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for day := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				if err := downloadOneDay(client, chartURL, body, plantDir, day, opt, result, &mu); err != nil {
+					if isAuthError(err) || isWriteError(err) {
+						mu.Lock()
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+						cancel()
+					}
+				}
+				if opt.Pause > 0 {
+					time.Sleep(opt.Pause)
+				}
+			}
+		}()
+	}
+
+	for _, day := range days {
+		if ctx.Err() != nil {
 			break
 		}
-		time.Sleep(opt.Pause)
+		jobs <- day
 	}
-	return result, nil
+	close(jobs)
+	wg.Wait()
+	return firstErr
+}
+
+func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, plantDir, day string, opt Options, result *Result, mu *sync.Mutex) error {
+	path := DayFile(plantDir, day)
+	var lastErr error
+	var dayEnv *solis.Envelope
+	for attempt := 1; attempt <= opt.MaxRetries; attempt++ {
+		dayEnv, lastErr = client.StationDay(chartURL, body, day)
+		if lastErr == nil {
+			lastErr = dayEnv.Err()
+		}
+		if lastErr == nil {
+			break
+		}
+		mu.Lock()
+		fmt.Printf("retry %s (%d/%d): %v\n", day, attempt, opt.MaxRetries, lastErr)
+		mu.Unlock()
+		time.Sleep(time.Duration(attempt) * time.Second)
+	}
+	if lastErr != nil {
+		mu.Lock()
+		result.Failed = append(result.Failed, day)
+		fmt.Printf("fail  %s: %v\n", day, lastErr)
+		mu.Unlock()
+		return lastErr
+	}
+	if err := WriteJSON(path, dayEnv.Raw); err != nil {
+		return writeError{err}
+	}
+	mu.Lock()
+	result.Saved++
+	if dayEnv.HasDaySeries() {
+		fmt.Printf("saved %s\n", day)
+	} else {
+		fmt.Printf("empty %s\n", day)
+	}
+	mu.Unlock()
+	return nil
+}
+
+type writeError struct {
+	err error
+}
+
+func (e writeError) Error() string { return e.err.Error() }
+func (e writeError) Unwrap() error { return e.err }
+
+func isWriteError(err error) bool {
+	_, ok := err.(writeError)
+	return ok
 }
 
 func refreshTemplateBody(body map[string]any, client *solis.Client) (string, error) {

@@ -23,6 +23,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	curlFile := fs.String("curl-file", "", "read the curl command from a file instead of prompting")
 	start := fs.String("start", "", "oldest day to download (YYYY-MM-DD); default is plant first generation day")
 	end := fs.String("end", "", "newest day to download (YYYY-MM-DD); default is today in the plant timezone")
+	workers := fs.Int("workers", 4, "number of days to download at once")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -42,6 +43,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		OutDir:   *outDir,
 		StartDay: *start,
 		EndDay:   *end,
+		Workers:  *workers,
 	})
 	if result != nil {
 		fmt.Fprintf(stdout, "\nSaved %d day(s), skipped %d, failed %d\n", result.Saved, result.Skipped, len(result.Failed))
