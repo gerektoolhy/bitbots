@@ -5,18 +5,47 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 
 	"helios/internal/solis"
 )
 
+var (
+	legacyMinuteFile = regexp.MustCompile(`^station_data\.(\d{4}-\d{2}-\d{2})\.json$`)
+)
+
 func PlantDir(root, plantName string) string {
 	return filepath.Join(root, sanitizeName(plantName))
 }
 
+func MinuteDir(plantDir string) string {
+	return filepath.Join(plantDir, "minute")
+}
+
+func DayDir(plantDir string) string {
+	return filepath.Join(plantDir, "day")
+}
+
+func MonthDir(plantDir string) string {
+	return filepath.Join(plantDir, "month")
+}
+
 func DayFile(plantDir, day string) string {
-	return filepath.Join(plantDir, fmt.Sprintf("station_data.%s.json", day))
+	return MinuteFile(plantDir, day)
+}
+
+func MinuteFile(plantDir, day string) string {
+	return filepath.Join(MinuteDir(plantDir), fmt.Sprintf("station_data.%s.json", day))
+}
+
+func MonthChartFile(plantDir, month string) string {
+	return filepath.Join(DayDir(plantDir), fmt.Sprintf("station_month.%s.json", month))
+}
+
+func YearChartFile(plantDir, year string) string {
+	return filepath.Join(MonthDir(plantDir), fmt.Sprintf("station_year.%s.json", year))
 }
 
 func WriteJSON(path string, raw []byte) error {
@@ -47,16 +76,51 @@ func CompleteDayFile(path string) bool {
 }
 
 func RemovePartials(dir string) error {
-	entries, err := os.ReadDir(dir)
+	return filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		if strings.HasSuffix(entry.Name(), ".partial") {
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+}
+
+func MigrateMinuteFiles(plantDir string) error {
+	entries, err := os.ReadDir(plantDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
 		return err
 	}
+	minuteDir := MinuteDir(plantDir)
 	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".partial") {
-			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		if entry.IsDir() || !legacyMinuteFile.MatchString(entry.Name()) {
+			continue
+		}
+		if err := os.MkdirAll(minuteDir, 0o755); err != nil {
+			return err
+		}
+		src := filepath.Join(plantDir, entry.Name())
+		dst := filepath.Join(minuteDir, entry.Name())
+		if _, err := os.Stat(dst); err == nil {
+			if CompleteDayFile(dst) {
+				_ = os.Remove(src)
+			}
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
 		}
 	}
 	return nil

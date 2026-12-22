@@ -34,3 +34,20 @@ func TestCompleteDayFile(t *testing.T) {
 		t.Fatal("truncated json should be incomplete")
 	}
 }
+
+func TestMigrateMinuteFiles(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "station_data.2026-12-21.json")
+	if err := os.WriteFile(legacy, []byte(`{"success":true,"code":"0","data":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateMinuteFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Fatal("legacy file should move")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "minute", "station_data.2026-12-21.json")); err != nil {
+		t.Fatal(err)
+	}
+}

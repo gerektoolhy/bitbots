@@ -134,17 +134,26 @@ func (s Store) Days(id string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var days []string
-	for _, entry := range entries {
-		match := dayFile.FindStringSubmatch(entry.Name())
-		if match == nil {
-			continue
+	seen := map[string]struct{}{}
+	for _, folder := range []string{filepath.Join(dir, "minute"), dir} {
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
 		}
-		days = append(days, match[1])
+		for _, entry := range entries {
+			match := dayFile.FindStringSubmatch(entry.Name())
+			if match == nil {
+				continue
+			}
+			seen[match[1]] = struct{}{}
+		}
+	}
+	days := make([]string, 0, len(seen))
+	for day := range seen {
+		days = append(days, day)
 	}
 	sort.Strings(days)
 	return days, nil
@@ -158,7 +167,7 @@ func (s Store) Day(id, date string) (Day, error) {
 	if err != nil {
 		return Day{}, err
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "station_data."+date+".json"))
+	raw, err := readMinuteFile(dir, date)
 	if err != nil {
 		return Day{}, err
 	}
@@ -198,7 +207,61 @@ func (s Store) Day(id, date string) (Day, error) {
 	}
 	day.HasSeries = len(day.Points) > 0
 	day.Summary = summarize(date, stamps, pv, load, grid, day.HasSeries)
+	if official, ok := officialDaySummary(dir, date); ok {
+		day.Summary.YieldKWh = official.YieldKWh
+		day.Summary.ConsumeKWh = official.ConsumeKWh
+		day.Summary.ImportKWh = official.ImportKWh
+		day.Summary.ExportKWh = official.ExportKWh
+	}
 	return day, nil
+}
+
+func readMinuteFile(dir, date string) ([]byte, error) {
+	for _, path := range []string{
+		filepath.Join(dir, "minute", "station_data."+date+".json"),
+		filepath.Join(dir, "station_data."+date+".json"),
+	} {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			return raw, nil
+		}
+		if !os.IsNotExist(err) {
+			return nil, err
+		}
+	}
+	return nil, os.ErrNotExist
+}
+
+func officialDaySummary(dir, date string) (DaySummary, bool) {
+	raw, err := os.ReadFile(filepath.Join(dir, "day", "station_month."+date[:7]+".json"))
+	if err != nil {
+		return DaySummary{}, false
+	}
+	var env envelope
+	if json.Unmarshal(raw, &env) != nil || len(env.Data) == 0 {
+		return DaySummary{}, false
+	}
+	var rows []map[string]any
+	if json.Unmarshal(env.Data, &rows) != nil {
+		return DaySummary{}, false
+	}
+	for _, row := range rows {
+		if asString(row["dateStr"]) != date {
+			continue
+		}
+		consume := asFloat(row["consumeEnergy"])
+		if consume == 0 {
+			consume = asFloat(row["homeLoadEnergy"])
+		}
+		return DaySummary{
+			Date:       date,
+			YieldKWh:   round2(asFloat(row["energy"])),
+			ConsumeKWh: round2(consume),
+			ImportKWh:  round2(asFloat(row["gridPurchasedEnergy"])),
+			ExportKWh:  round2(asFloat(row["gridSellEnergy"])),
+		}, true
+	}
+	return DaySummary{}, false
 }
 
 func summarize(date string, stamps, pv, load, grid []float64, hasSeries bool) DaySummary {
