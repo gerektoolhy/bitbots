@@ -27,4 +27,4 @@ The streak app is in `OpenWhen/`. Environment variables and the Render setup are
 
 ## Helios
 
-The SolisCloud history downloader is in `helios/`. See `helios/README.md`.
+The SolisCloud history downloader and local viewer are in `helios/`. See `helios/README.md`.

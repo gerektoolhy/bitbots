@@ -3,3 +3,5 @@
 *.partial
 *.curl
 .helios-session
+/web/node_modules/
+/web/dist/
