@@ -46,7 +46,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		Workers:  *workers,
 	})
 	if result != nil {
-		fmt.Fprintf(stdout, "\nSaved %d day(s), skipped %d, failed %d\n", result.Saved, result.Skipped, len(result.Failed))
+		fmt.Fprintf(stdout, "\nSaved %d file(s), skipped %d, failed %d\n", result.Saved, result.Skipped, len(result.Failed))
 		fmt.Fprintf(stdout, "Data folder: %s\n", result.PlantDir)
 	}
 	if err != nil {
@@ -54,7 +54,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 	if result != nil && len(result.Failed) > 0 {
-		fmt.Fprintf(stderr, "failed days: %s\n", strings.Join(result.Failed, ", "))
+		fmt.Fprintf(stderr, "failed: %s\n", strings.Join(result.Failed, ", "))
 		return 1
 	}
 	return 0

@@ -15,7 +15,12 @@ import (
 	"helios/internal/solis"
 )
 
-const defaultWorkers = 1
+const (
+	defaultWorkers = 1
+	dayChartPath   = "/api/chart/station/day/v2"
+	monthChartPath = "/api/chart/station/month"
+	yearChartPath  = "/api/chart/station/year"
+)
 
 type Options struct {
 	OutDir         string
@@ -60,8 +65,8 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !strings.Contains(req.URL, "/chart/station/day") {
-		return nil, fmt.Errorf("this version expects a plant day chart curl (.../chart/station/day/...), got %s", req.URL)
+	if !isPlantChartCurl(req.URL) {
+		return nil, fmt.Errorf("this version expects a plant day, month, or year chart curl, got %s", req.URL)
 	}
 
 	fmt.Println("Testing session with a freshly signed copy of the pasted request...")
@@ -89,6 +94,9 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 
 	plantDir := PlantDir(opt.OutDir, station.Name)
 	if err := os.MkdirAll(plantDir, 0o755); err != nil {
+		return nil, err
+	}
+	if err := MigrateMinuteFiles(plantDir); err != nil {
 		return nil, err
 	}
 	if err := RemovePartials(plantDir); err != nil {
@@ -122,19 +130,40 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	result := &Result{PlantName: station.Name, PlantDir: plantDir}
 	var pending []string
 	for day := end; day >= start; day = previousDay(day) {
-		path := DayFile(plantDir, day)
+		path := MinuteFile(plantDir, day)
 		refreshToday := day == today
 		// Keep complete days that already contain chart points. Retry empty
 		// files: SolisCloud sometimes returns a successful empty payload.
 		if !refreshToday && CompleteDayFile(path) && fileHasSeries(path) {
 			result.Skipped++
-			fmt.Printf("skip  %s\n", day)
+			fmt.Printf("skip  minute %s\n", day)
 			continue
 		}
 		pending = append(pending, day)
 	}
 
-	if err := downloadDays(client, req.URL, body, plantDir, pending, opt, result); err != nil {
+	limiter := &busyLimiter{}
+	if err := downloadDays(client, body, plantDir, pending, opt, result, limiter); err != nil {
+		sort.Strings(result.Failed)
+		return result, err
+	}
+	if err := downloadPeriods(client, body, monthsBetween(start, end), today[:7], opt, result, limiter, periodJob{
+		label:   "day",
+		path:    client.URL(monthChartPath),
+		file:    func(period string) string { return MonthChartFile(plantDir, period) },
+		fetch:   client.StationMonth,
+		refresh: true,
+	}); err != nil {
+		sort.Strings(result.Failed)
+		return result, err
+	}
+	if err := downloadPeriods(client, body, yearsBetween(start, end), today[:4], opt, result, limiter, periodJob{
+		label:   "month",
+		path:    client.URL(yearChartPath),
+		file:    func(period string) string { return YearChartFile(plantDir, period) },
+		fetch:   client.StationYear,
+		refresh: true,
+	}); err != nil {
 		sort.Strings(result.Failed)
 		return result, err
 	}
@@ -142,7 +171,13 @@ func Run(req *curlcmd.Request, opt Options) (*Result, error) {
 	return result, nil
 }
 
-func downloadDays(client *solis.Client, chartURL string, body map[string]any, plantDir string, days []string, opt Options, result *Result) error {
+func isPlantChartCurl(rawURL string) bool {
+	return strings.Contains(rawURL, "/chart/station/day") ||
+		strings.Contains(rawURL, "/chart/station/month") ||
+		strings.Contains(rawURL, "/chart/station/year")
+}
+
+func downloadDays(client *solis.Client, body map[string]any, plantDir string, days []string, opt Options, result *Result, limiter *busyLimiter) error {
 	if len(days) == 0 {
 		return nil
 	}
@@ -154,7 +189,6 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
-	limiter := &busyLimiter{}
 
 	workers := opt.Workers
 	if workers > len(days) {
@@ -169,7 +203,7 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 				if ctx.Err() != nil {
 					continue
 				}
-				if err := downloadOneDay(client, chartURL, body, plantDir, day, opt, result, &mu, limiter); err != nil {
+				if err := downloadOneDay(client, body, plantDir, day, opt, result, &mu, limiter); err != nil {
 					if isAuthError(err) || isWriteError(err) {
 						mu.Lock()
 						if firstErr == nil {
@@ -197,20 +231,90 @@ func downloadDays(client *solis.Client, chartURL string, body map[string]any, pl
 	return firstErr
 }
 
-func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, plantDir, day string, opt Options, result *Result, mu *sync.Mutex, limiter *busyLimiter) error {
-	path := DayFile(plantDir, day)
+func downloadOneDay(client *solis.Client, body map[string]any, plantDir, day string, opt Options, result *Result, mu *sync.Mutex, limiter *busyLimiter) error {
+	path := MinuteFile(plantDir, day)
+	env, err := fetchChart(func() (*solis.Envelope, error) {
+		return client.StationDay(client.URL(dayChartPath), body, day)
+	}, "minute "+day, opt, mu, limiter)
+	if err != nil {
+		mu.Lock()
+		result.Failed = append(result.Failed, day)
+		fmt.Printf("fail  minute %s: %v\n", day, err)
+		mu.Unlock()
+		return err
+	}
+	if err := WriteJSON(path, env.Raw); err != nil {
+		return writeError{err}
+	}
+	mu.Lock()
+	result.Saved++
+	if env.HasDaySeries() {
+		fmt.Printf("saved minute %s\n", day)
+	} else {
+		fmt.Printf("empty minute %s\n", day)
+	}
+	mu.Unlock()
+	return nil
+}
+
+type periodJob struct {
+	label   string
+	path    string
+	file    func(period string) string
+	fetch   func(chartURL string, template map[string]any, period string) (*solis.Envelope, error)
+	refresh bool
+}
+
+func downloadPeriods(client *solis.Client, body map[string]any, periods []string, current string, opt Options, result *Result, limiter *busyLimiter, job periodJob) error {
+	var mu sync.Mutex
+	for _, period := range periods {
+		path := job.file(period)
+		refresh := job.refresh && period == current
+		if !refresh && CompleteDayFile(path) && fileHasChartRows(path) {
+			result.Skipped++
+			fmt.Printf("skip  %s %s\n", job.label, period)
+			continue
+		}
+		env, err := fetchChart(func() (*solis.Envelope, error) {
+			return job.fetch(job.path, body, period)
+		}, job.label+" "+period, opt, &mu, limiter)
+		if err != nil {
+			result.Failed = append(result.Failed, job.label+" "+period)
+			fmt.Printf("fail  %s %s: %v\n", job.label, period, err)
+			if isAuthError(err) {
+				return err
+			}
+			continue
+		}
+		if err := WriteJSON(path, env.Raw); err != nil {
+			return err
+		}
+		result.Saved++
+		if env.HasChartRows() {
+			fmt.Printf("saved %s %s\n", job.label, period)
+		} else {
+			fmt.Printf("empty %s %s\n", job.label, period)
+		}
+		if opt.Pause > 0 {
+			time.Sleep(opt.Pause)
+		}
+	}
+	return nil
+}
+
+func fetchChart(call func() (*solis.Envelope, error), label string, opt Options, mu *sync.Mutex, limiter *busyLimiter) (*solis.Envelope, error) {
 	var lastErr error
-	var dayEnv *solis.Envelope
+	var env *solis.Envelope
 	normalAttempt := 0
 	busyAttempt := 0
 	for {
 		limiter.wait()
-		dayEnv, lastErr = client.StationDay(chartURL, body, day)
+		env, lastErr = call()
 		if lastErr == nil {
-			lastErr = dayEnv.Err()
+			lastErr = env.Err()
 		}
 		if lastErr == nil {
-			break
+			return env, nil
 		}
 		if isBusyError(lastErr) {
 			busyAttempt++
@@ -223,7 +327,7 @@ func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, 
 			}
 			limiter.delay(wait)
 			mu.Lock()
-			fmt.Printf("wait  %s: SolisCloud is loading historical data, retrying in %s (%d/%d)\n", day, wait, busyAttempt, opt.MaxBusyRetries)
+			fmt.Printf("wait  %s: SolisCloud is loading historical data, retrying in %s (%d/%d)\n", label, wait, busyAttempt, opt.MaxBusyRetries)
 			mu.Unlock()
 			continue
 		}
@@ -232,29 +336,11 @@ func downloadOneDay(client *solis.Client, chartURL string, body map[string]any, 
 			break
 		}
 		mu.Lock()
-		fmt.Printf("retry %s (%d/%d): %v\n", day, normalAttempt, opt.MaxRetries, lastErr)
+		fmt.Printf("retry %s (%d/%d): %v\n", label, normalAttempt, opt.MaxRetries, lastErr)
 		mu.Unlock()
 		time.Sleep(time.Duration(normalAttempt) * time.Second)
 	}
-	if lastErr != nil {
-		mu.Lock()
-		result.Failed = append(result.Failed, day)
-		fmt.Printf("fail  %s: %v\n", day, lastErr)
-		mu.Unlock()
-		return lastErr
-	}
-	if err := WriteJSON(path, dayEnv.Raw); err != nil {
-		return writeError{err}
-	}
-	mu.Lock()
-	result.Saved++
-	if dayEnv.HasDaySeries() {
-		fmt.Printf("saved %s\n", day)
-	} else {
-		fmt.Printf("empty %s\n", day)
-	}
-	mu.Unlock()
-	return nil
+	return nil, lastErr
 }
 
 type writeError struct {
@@ -287,6 +373,37 @@ func previousDay(day string) string {
 	return t.AddDate(0, 0, -1).Format("2006-01-02")
 }
 
+func monthsBetween(start, end string) []string {
+	startMonth, err1 := time.Parse("2006-01", start[:7])
+	endMonth, err2 := time.Parse("2006-01", end[:7])
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	var months []string
+	for month := endMonth; !month.Before(startMonth); month = month.AddDate(0, -1, 0) {
+		months = append(months, month.Format("2006-01"))
+	}
+	return months
+}
+
+func yearsBetween(start, end string) []string {
+	startYear := start[:4]
+	endYear := end[:4]
+	var years []string
+	for year := endYear; year >= startYear; year = previousYear(year) {
+		years = append(years, year)
+	}
+	return years
+}
+
+func previousYear(year string) string {
+	t, err := time.Parse("2006", year)
+	if err != nil {
+		return year
+	}
+	return t.AddDate(-1, 0, 0).Format("2006")
+}
+
 func stringField(body map[string]any, key string) string {
 	v, ok := body[key]
 	if !ok {
@@ -301,13 +418,23 @@ func stringField(body map[string]any, key string) string {
 }
 
 func fileHasSeries(path string) bool {
+	env, ok := readEnvelope(path)
+	return ok && env.HasDaySeries()
+}
+
+func fileHasChartRows(path string) bool {
+	env, ok := readEnvelope(path)
+	return ok && env.HasChartRows()
+}
+
+func readEnvelope(path string) (*solis.Envelope, bool) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return nil, false
 	}
 	var env solis.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return false
+		return nil, false
 	}
 	env.Raw = raw
 	if len(env.Data) == 0 {
@@ -317,7 +444,7 @@ func fileHasSeries(path string) bool {
 		_ = json.Unmarshal(raw, &wrap)
 		env.Data = wrap.Data
 	}
-	return env.HasDaySeries()
+	return &env, true
 }
 
 func isAuthError(err error) bool {

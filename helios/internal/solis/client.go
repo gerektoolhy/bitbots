@@ -37,17 +37,6 @@ type Station struct {
 	FirstGenerateDay string
 }
 
-type dayRequest struct {
-	ID            string `json:"id"`
-	Money         string `json:"money"`
-	TimeZone      int    `json:"timeZone"`
-	Time          string `json:"time"`
-	Version       int    `json:"version"`
-	LocalTime     int64  `json:"localTime"`
-	LocalTimeZone int    `json:"localTimeZone"`
-	Language      string `json:"language"`
-}
-
 type idRequest struct {
 	ID            string `json:"id"`
 	LocalTime     int64  `json:"localTime"`
@@ -81,6 +70,10 @@ func NewClient(req *curlcmd.Request) (*Client, map[string]any, error) {
 }
 
 func (c *Client) TimeZone() int { return c.tz }
+
+func (c *Client) URL(path string) string {
+	return c.base + path
+}
 
 func (c *Client) TestChart(rawURL, body string) (*Envelope, error) {
 	return c.post(rawURL, body)
@@ -129,6 +122,18 @@ func (c *Client) StationDetail(stationID string) (*Station, json.RawMessage, err
 }
 
 func (c *Client) StationDay(chartURL string, template map[string]any, day string) (*Envelope, error) {
+	return c.stationChart(chartURL, template, "time", day)
+}
+
+func (c *Client) StationMonth(chartURL string, template map[string]any, month string) (*Envelope, error) {
+	return c.stationChart(chartURL, template, "month", month)
+}
+
+func (c *Client) StationYear(chartURL string, template map[string]any, year string) (*Envelope, error) {
+	return c.stationChart(chartURL, template, "year", year)
+}
+
+func (c *Client) stationChart(chartURL string, template map[string]any, periodKey, periodValue string) (*Envelope, error) {
 	id := asString(template["id"])
 	if id == "" {
 		return nil, fmt.Errorf("curl body is missing station id")
@@ -145,15 +150,15 @@ func (c *Client) StationDay(chartURL string, template map[string]any, day string
 	if v, ok := asInt(template["version"]); ok {
 		version = v
 	}
-	payload, err := json.Marshal(dayRequest{
-		ID:            id,
-		Money:         money,
-		TimeZone:      tz,
-		Time:          day,
-		Version:       version,
-		LocalTime:     time.Now().UnixMilli(),
-		LocalTimeZone: c.tz,
-		Language:      c.language,
+	payload, err := json.Marshal(map[string]any{
+		"id":            id,
+		"money":         money,
+		"timeZone":      tz,
+		periodKey:       periodValue,
+		"version":       version,
+		"localTime":     time.Now().UnixMilli(),
+		"localTimeZone": c.tz,
+		"language":      c.language,
 	})
 	if err != nil {
 		return nil, err
@@ -192,6 +197,17 @@ func (e *Envelope) HasDaySeries() bool {
 		}
 	}
 	return false
+}
+
+func (e *Envelope) HasChartRows() bool {
+	if e == nil || len(e.Data) == 0 || string(e.Data) == "null" {
+		return false
+	}
+	var rows []any
+	if err := json.Unmarshal(e.Data, &rows); err != nil {
+		return false
+	}
+	return len(rows) > 0
 }
 
 func (c *Client) post(rawURL, body string) (*Envelope, error) {
